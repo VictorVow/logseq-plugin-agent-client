@@ -1,16 +1,28 @@
 import '@logseq/libs'
 
-import { handlePopup } from './handle-popup'
-import { settings } from './settings'
+import { registerCommands } from './commands'
+import { applyWidth, setupPaneMessageBridge } from './pane'
+import { readSettings, settingsSchema } from './settings'
 
 const main = async () => {
-  console.log('<insert-plugin-name> loaded')
+  logseq.useSettingsSchema(settingsSchema)
 
-  // Used to handle any popups
-  handlePopup()
+  // Pre-apply width so the iframe has its target size before it's shown.
+  applyWidth(readSettings().paneWidth)
 
-  // Check if plugin is being used on the DB version
-  const isDbGraph = await logseq.App.checkCurrentIsDbGraph()
+  registerCommands()
+  setupPaneMessageBridge()
+
+  logseq.onSettingsChanged((next, prev) => {
+    if (
+      next.paneWidth !== prev.paneWidth &&
+      typeof next.paneWidth === 'number'
+    ) {
+      applyWidth(next.paneWidth)
+    }
+  })
+
+  await import('./renderer/main')
 }
 
-logseq.useSettingsSchema(settings).ready(main).catch(console.error)
+logseq.ready(main).catch(console.error)

@@ -1,11 +1,11 @@
 {
-  "name": "<insert-plugin-name>",
-  "author": "benjypng",
-  "description": "",
+  "name": "logseq-agent-client",
+  "author": "VictorVow",
+  "description": "Chat with claude-agent-acp (or any Agent Client Protocol binary) via a local sidecar from inside Logseq, in a resizable right pane.",
   "license": "MIT",
   "logseq": {
-    "id": "<insert-plugin-name>",
-    "title": "<insert-plugin-name>",
+    "id": "logseq-agent-client",
+    "title": "Agent Client",
     "icon": "./icon.svg",
     "main": "dist/index.html"
   },
@@ -16,28 +16,29 @@
     "lint:precommit": "echo \"Running biome\" && bunx biome check . --write && echo \"Running tsc\" && tsc --noEmit"
   },
   "release": {
-    "branches": [
-      "main"
-    ],
+    "branches": ["main"],
     "plugins": [
       [
         "@semantic-release/github",
         {
-          "assets": [
-            "<insert-plugin-name>.zip"
-          ]
+          "assets": ["logseq-agent-client.zip"]
         }
       ]
     ]
   },
   "dependencies": {
-    "@logseq/libs": "^0.3.3"
+    "@logseq/libs": "^0.3.3",
+    "idb-keyval": "^6.2.1",
+    "marked": "^14.1.4",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.4.15",
     "@types/node": "^25.8.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^4.3.4",
     "husky": "^9.1.7",
     "typescript": "^6.0.3",
     "vite": "^8.0.13",

@@ -1,71 +1,93 @@
-# Logseq Plugin Basic Template
+# Logseq Agent Client
 
-An opinionated starter template for building [Logseq](https://logseq.com) plugins with TypeScript, Vite, Bun, and Biome.
+A chat-with-an-agent pane for [Logseq](https://logseq.com), modelled on
+[`obsidian-agent-client`](https://github.com/Tristan-Workman/obsidian-agent-client)
+and built into a resizable right pane using the technique from
+[`logseq-vimeditor-plugin`](https://github.com/benjypng/logseq-vimeditor-plugin).
 
-## What you get
+The plugin speaks the [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol)
+over a tiny Node WebSocket bridge in [`sidecar/`](sidecar/) that spawns
+`claude-agent-acp` (or any other ACP binary) and pipes ndjson back into the
+plugin.
 
-- **TypeScript + Vite** build, configured for Logseq via [`vite-plugin-logseq`](https://github.com/pengx17/vite-plugin-logseq) so HMR works while you develop the plugin against a live Logseq instance.
-- **Bun** as the package manager and script runner.
-- **Biome** for formatting and linting (replaces ESLint + Prettier).
-- **Husky** pre-commit hook that runs `biome check --write` and `tsc --noEmit`.
-- **GitHub Actions** workflow that builds the plugin and cuts a release via `semantic-release` (zip bundled for the Logseq marketplace).
-- Minimal `src/` entry that wires up `@logseq/libs`, a settings schema, and a popup helper (Esc / click-outside to close).
+## Features (MVP)
 
-## Getting started
+- Resizable right pane with persisted width (drag the left edge).
+- Streaming chat — text deltas arrive incrementally from the agent.
+- `@`-mentions for Logseq pages and blocks (with autocomplete), plus the
+  virtual `@here` (current block) and `@page` (current page) tokens.
+- Mention expansion at send time — page/block content is inlined as
+  `<page>` / `<block>` XML tags before being sent to the model. The display
+  keeps the original `@[[…]]` so the chat stays readable.
+- Conversation history persisted to IndexedDB inside the iframe.
+- Slash command **`/Ask agent about this block`** opens the pane and pre-fills
+  the input with `@here `.
+- Toolbar icon + command-palette entries to toggle the pane.
 
-1. Click **Use this template** on GitHub (or clone the repo).
-2. **Rename `gh actions/` to `.github/`.** GitHub only picks up workflows from the `.github/` directory; the folder is shipped under a different name so the template repo itself does not run the publish workflow.
-3. Replace every `<insert-plugin-name>` placeholder in `package.json` (`name`, `logseq.id`, `logseq.title`, and the `release` asset) with your plugin's id.
-4. Add an `icon.svg` to the project root.
-5. Update this README's overview / usage sections for your plugin.
+Out of scope for this MVP: tool-call rendering, terminal output blocks, virtualised
+message list, multi-agent picker, floating window, session fork, markdown export.
+When the agent emits a tool call the chat shows a single italic
+*"(agent is using tools…)"* note until the next text chunk arrives.
 
-## Develop
+## Install (development)
 
 ```sh
 bun install
-bun run dev
-```
-
-`bun run dev` starts Vite in dev mode. In Logseq, enable **Developer mode**, then **Load unpacked plugin** and point it at this project root. Thanks to `vite-plugin-logseq`, edits to `src/` hot-reload inside Logseq without a full plugin reload.
-
-## Build
-
-```sh
 bun run build
 ```
 
-Outputs to `dist/`. The packaged plugin entry is `dist/index.html` (see `logseq.main` in `package.json`).
+In Logseq → **Settings → Advanced → Developer mode**, then
+**Settings → Plugins → Load unpacked plugin** and point at this repo root.
 
-## Release
+For HMR while you iterate, run `bun run dev` instead — `vite-plugin-logseq`
+serves the assets straight into Logseq.
 
-Push to `main`. The workflow in `.github/workflows/publish.yml` will:
+## Configure
 
-1. Build with Bun.
-2. Bundle `README.md`, `package.json`, `icon.svg`, and `dist/` into `<plugin-name>.zip`.
-3. Run `semantic-release` to create a GitHub Release with the zip attached — ready for the Logseq marketplace.
+Open the plugin's settings panel from Logseq's plugins list. The relevant keys:
 
-Conventional commits drive the version bumps.
+| key               | default                 | meaning                                                 |
+| ----------------- | ----------------------- | ------------------------------------------------------- |
+| `acpSidecarUrl`   | `ws://127.0.0.1:8765`   | Where the sidecar is listening.                         |
+| `paneWidth`       | `480`                   | Updated automatically when you drag the resize handle.  |
+| `mentionMaxChars` | `4000`                  | Per-mention truncation when expanding `@here`/`@[[…]]`. |
+| `systemPrompt`    | (empty)                 | Optional prefix prepended to every conversation.        |
 
-## Opinionated choices
+## Run the ACP sidecar
 
-- **Biome over ESLint/Prettier.** One tool, one config (`biome.json`), much faster. Linter recommended rules are off in favour of a hand-picked set; tweak `biome.json` to taste.
-- **Bun over npm/pnpm.** Scripts call `bunx` directly. If you prefer npm, swap `bunx` for `npx` in `package.json`.
-- **`vite-plugin-logseq` for HMR.** It rewrites asset paths so the dev server can serve the plugin straight into Logseq — much nicer than rebuilding and reloading the unpacked plugin on every change.
-- **DB-graph aware.** `src/index.ts` calls `logseq.App.checkCurrentIsDbGraph()` so you can branch behaviour for the new DB version vs. the file-based graph.
-- **Popup ergonomics.** `src/handle-popup.ts` wires up Esc and click-outside to dismiss `logseq.showMainUI()` popups — drop it if you're not building a popup-style plugin.
+```sh
+cd sidecar
+bun install
+node server.js
+```
 
-## Project layout
+See [`sidecar/README.md`](sidecar/README.md) for full instructions, including
+`PORT` / `ACP_CMD` / `ACP_ARGS` overrides and an optional systemd-user unit.
+
+## How it works
 
 ```
-src/
-  index.ts         # plugin entry, registers settings + main()
-  settings.ts      # SettingSchemaDesc array
-  handle-popup.ts  # Esc / click-outside dismiss helpers
-index.html         # Vite entry consumed by Logseq
-vite.config.ts     # registers vite-plugin-logseq
-biome.json         # formatter + linter config
-gh actions/        # rename to .github/ after templating
+Logseq main window
+  └─ plugin iframe (React renderer)
+       ├─ ChatPanel UI
+       ├─ AcpSidecarProvider ──► WebSocket ──► localhost:8765
+       └─ IndexedDB (session history)
+
+User-run sidecar (separate Node process)
+  ws://127.0.0.1:8765 ◄──► claude-agent-acp (stdio, ndjson)
 ```
+
+The right pane is built by injecting a flex-row CSS rule into Logseq's `<body>`
+(see `src/pane.ts`) and pinning the plugin's iframe at a fixed pixel width with
+`logseq.setMainUIInlineStyle`. The resize handle in the iframe posts `resize-live`
+and `resize-commit` messages to the parent window via `postMessage`. The parent
+re-applies the style live and persists the final width with
+`logseq.updateSettings`.
+
+## DB graphs only
+
+This plugin targets Logseq's DB-graph mode. File-based graphs are not supported —
+the mention resolver's data-access calls assume DB-graph API shapes.
 
 ## License
 
