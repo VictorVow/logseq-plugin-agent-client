@@ -44,10 +44,11 @@ export const useChat = () => {
       createdAt: now,
       updatedAt: now,
       messages: [],
+      agentId: settings.defaultAgentId,
     }
     dispatch({ type: 'NEW_SESSION', payload: session })
     return session
-  }, [dispatch])
+  }, [dispatch, settings.defaultAgentId])
 
   const selectSession = useCallback(
     async (id: string) => {
@@ -67,6 +68,41 @@ export const useChat = () => {
       dispatch({ type: 'DELETE_SESSION', sessionId: id })
     },
     [dispatch],
+  )
+
+  const setAgentForCurrentSession = useCallback(
+    (agentId: string) => {
+      const sid = state.currentSessionId
+      if (!sid) return
+      dispatch({ type: 'SET_AGENT', sessionId: sid, agentId })
+      const session = state.sessions[sid]
+      if (session) void persist({ ...session, agentId })
+    },
+    [state.currentSessionId, state.sessions, dispatch, persist],
+  )
+
+  const forkFromMessage = useCallback(
+    (messageId: string): Session | null => {
+      const sid = state.currentSessionId
+      if (!sid) return null
+      const session = state.sessions[sid]
+      if (!session) return null
+      const idx = session.messages.findIndex((m) => m.id === messageId)
+      if (idx === -1) return null
+      const now = Date.now()
+      const forked: Session = {
+        id: uid(),
+        title: `${session.title} (fork)`,
+        createdAt: now,
+        updatedAt: now,
+        agentId: session.agentId,
+        messages: session.messages.slice(0, idx + 1).map((m) => ({ ...m })),
+      }
+      dispatch({ type: 'NEW_SESSION', payload: forked })
+      void persist(forked)
+      return forked
+    },
+    [state.currentSessionId, state.sessions, dispatch, persist],
   )
 
   const cancel = useCallback(() => {
@@ -103,6 +139,7 @@ export const useChat = () => {
         role: 'assistant',
         text: '',
         pending: true,
+        toolCalls: [],
         createdAt: Date.now(),
       }
       dispatch({ type: 'APPEND_MESSAGE', sessionId: sid, message: assistant })
@@ -115,7 +152,7 @@ export const useChat = () => {
         trimmed,
         settings.mentionMaxChars,
       )
-      const provider = getProvider(settings)
+      const provider = getProvider(settings, session.agentId)
       const history: ChatMessage[] = session.messages
         .filter((m) => !m.pending && !m.error)
         .map((m) => ({
@@ -131,7 +168,10 @@ export const useChat = () => {
       abortRef.current = controller
 
       let accumulated = ''
-      let toolNoticed = false
+      const localToolCalls: Record<
+        string,
+        import('../providers/types').ToolCall
+      > = {}
       try {
         for await (const ev of provider.chat({
           messages: turnMessages,
@@ -139,15 +179,6 @@ export const useChat = () => {
           signal: controller.signal,
         })) {
           if (ev.type === 'text-delta') {
-            if (toolNoticed) {
-              toolNoticed = false
-              dispatch({
-                type: 'UPDATE_MESSAGE',
-                sessionId: sid,
-                messageId: assistantId,
-                patch: { toolNotice: false },
-              })
-            }
             accumulated += ev.delta
             dispatch({
               type: 'UPDATE_MESSAGE',
@@ -155,20 +186,58 @@ export const useChat = () => {
               messageId: assistantId,
               patch: { text: accumulated },
             })
-          } else if (
-            ev.type === 'tool-call' ||
-            ev.type === 'terminal-output' ||
-            ev.type === 'thought'
-          ) {
-            if (!toolNoticed) {
-              toolNoticed = true
-              dispatch({
-                type: 'UPDATE_MESSAGE',
-                sessionId: sid,
-                messageId: assistantId,
-                patch: { toolNotice: true },
-              })
+          } else if (ev.type === 'tool-call') {
+            localToolCalls[ev.toolCall.id] = ev.toolCall
+            dispatch({
+              type: 'UPSERT_TOOL_CALL',
+              sessionId: sid,
+              messageId: assistantId,
+              toolCall: ev.toolCall,
+            })
+          } else if (ev.type === 'tool-call-update') {
+            const existing = localToolCalls[ev.id]
+            if (existing) {
+              localToolCalls[ev.id] = { ...existing, ...ev.patch }
             }
+            dispatch({
+              type: 'PATCH_TOOL_CALL',
+              sessionId: sid,
+              messageId: assistantId,
+              toolCallId: ev.id,
+              patch: ev.patch,
+            })
+          } else if (ev.type === 'terminal-output') {
+            const existing = localToolCalls[ev.id]
+            if (existing) {
+              existing.terminal = (existing.terminal ?? '') + ev.chunk
+            }
+            dispatch({
+              type: 'APPEND_TERMINAL',
+              sessionId: sid,
+              messageId: assistantId,
+              toolCallId: ev.id,
+              chunk: ev.chunk,
+            })
+          } else if (ev.type === 'thought') {
+            // Surface thoughts as a synthetic tool call so users can fold them.
+            const id = 'thought'
+            const prior = localToolCalls[id]
+            const text = (prior?.content[0]?.text ?? '') + ev.delta
+            const next: import('../providers/types').ToolCall = {
+              id,
+              name: 'Thinking',
+              kind: 'think',
+              status: 'in_progress',
+              content: [{ type: 'content', text }],
+              seq: prior?.seq ?? Number.MAX_SAFE_INTEGER,
+            }
+            localToolCalls[id] = next
+            dispatch({
+              type: 'UPSERT_TOOL_CALL',
+              sessionId: sid,
+              messageId: assistantId,
+              toolCall: next,
+            })
           } else if (ev.type === 'error') {
             dispatch({
               type: 'UPDATE_MESSAGE',
@@ -202,6 +271,9 @@ export const useChat = () => {
       }
 
       const latest = (state.sessions[sid] ?? session) as Session
+      const finalToolCalls = Object.values(localToolCalls).sort(
+        (a, b) => a.seq - b.seq,
+      )
       const finalSession: Session = {
         ...latest,
         title: titleNext,
@@ -211,7 +283,12 @@ export const useChat = () => {
             (m) => m.id !== userMessage.id && m.id !== assistantId,
           ),
           userMessage,
-          { ...assistant, text: accumulated, pending: false },
+          {
+            ...assistant,
+            text: accumulated,
+            pending: false,
+            toolCalls: finalToolCalls,
+          },
         ],
       }
       void persist(finalSession)
@@ -221,6 +298,7 @@ export const useChat = () => {
           id: finalSession.id,
           title: finalSession.title,
           updatedAt: finalSession.updatedAt,
+          agentId: finalSession.agentId,
         },
       })
     },
@@ -235,5 +313,13 @@ export const useChat = () => {
     ],
   )
 
-  return { send, cancel, newSession, selectSession, deleteSession }
+  return {
+    send,
+    cancel,
+    newSession,
+    selectSession,
+    deleteSession,
+    setAgentForCurrentSession,
+    forkFromMessage,
+  }
 }

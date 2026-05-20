@@ -10,6 +10,7 @@ import {
 import { PLUGIN_ID } from '../../settings'
 import { loadIndex } from '../persistence/sessions'
 import type { Message, Session, SessionIndexEntry } from '../persistence/types'
+import type { ToolCall } from '../providers/types'
 
 export interface ChatState {
   sessions: Record<string, Session>
@@ -32,10 +33,31 @@ export type ChatAction =
       messageId: string
       patch: Partial<Message>
     }
+  | {
+      type: 'UPSERT_TOOL_CALL'
+      sessionId: string
+      messageId: string
+      toolCall: ToolCall
+    }
+  | {
+      type: 'PATCH_TOOL_CALL'
+      sessionId: string
+      messageId: string
+      toolCallId: string
+      patch: Partial<ToolCall>
+    }
+  | {
+      type: 'APPEND_TERMINAL'
+      sessionId: string
+      messageId: string
+      toolCallId: string
+      chunk: string
+    }
   | { type: 'SET_STREAMING'; value: boolean }
   | { type: 'UPDATE_INDEX_ENTRY'; entry: SessionIndexEntry }
   | { type: 'DELETE_SESSION'; sessionId: string }
   | { type: 'SET_PREFILL'; text: string | null }
+  | { type: 'SET_AGENT'; sessionId: string; agentId: string }
 
 const initialState: ChatState = {
   sessions: {},
@@ -63,6 +85,18 @@ const patchMessage = (
   ),
 })
 
+const withToolCall = (
+  session: Session,
+  messageId: string,
+  apply: (calls: ToolCall[]) => ToolCall[],
+): Session => ({
+  ...session,
+  updatedAt: Date.now(),
+  messages: session.messages.map((m) =>
+    m.id === messageId ? { ...m, toolCalls: apply(m.toolCalls ?? []) } : m,
+  ),
+})
+
 const reducer = (state: ChatState, action: ChatAction): ChatState => {
   switch (action.type) {
     case 'LOAD_INDEX':
@@ -83,6 +117,7 @@ const reducer = (state: ChatState, action: ChatAction): ChatState => {
             id: action.payload.id,
             title: action.payload.title,
             updatedAt: action.payload.updatedAt,
+            agentId: action.payload.agentId,
           },
           ...state.sessionIndex,
         ],
@@ -102,6 +137,49 @@ const reducer = (state: ChatState, action: ChatAction): ChatState => {
       const session = state.sessions[action.sessionId]
       if (!session) return state
       const next = patchMessage(session, action.messageId, action.patch)
+      return {
+        ...state,
+        sessions: { ...state.sessions, [action.sessionId]: next },
+      }
+    }
+    case 'UPSERT_TOOL_CALL': {
+      const session = state.sessions[action.sessionId]
+      if (!session) return state
+      const next = withToolCall(session, action.messageId, (calls) => {
+        const existing = calls.findIndex((c) => c.id === action.toolCall.id)
+        if (existing === -1) return [...calls, action.toolCall]
+        const copy = calls.slice()
+        copy[existing] = { ...copy[existing], ...action.toolCall }
+        return copy
+      })
+      return {
+        ...state,
+        sessions: { ...state.sessions, [action.sessionId]: next },
+      }
+    }
+    case 'PATCH_TOOL_CALL': {
+      const session = state.sessions[action.sessionId]
+      if (!session) return state
+      const next = withToolCall(session, action.messageId, (calls) =>
+        calls.map((c) =>
+          c.id === action.toolCallId ? { ...c, ...action.patch } : c,
+        ),
+      )
+      return {
+        ...state,
+        sessions: { ...state.sessions, [action.sessionId]: next },
+      }
+    }
+    case 'APPEND_TERMINAL': {
+      const session = state.sessions[action.sessionId]
+      if (!session) return state
+      const next = withToolCall(session, action.messageId, (calls) =>
+        calls.map((c) =>
+          c.id === action.toolCallId
+            ? { ...c, terminal: (c.terminal ?? '') + action.chunk }
+            : c,
+        ),
+      )
       return {
         ...state,
         sessions: { ...state.sessions, [action.sessionId]: next },
@@ -130,6 +208,15 @@ const reducer = (state: ChatState, action: ChatAction): ChatState => {
     }
     case 'SET_PREFILL':
       return { ...state, pendingPrefill: action.text }
+    case 'SET_AGENT': {
+      const session = state.sessions[action.sessionId]
+      if (!session) return state
+      const next: Session = { ...session, agentId: action.agentId }
+      return {
+        ...state,
+        sessions: { ...state.sessions, [action.sessionId]: next },
+      }
+    }
     default:
       return state
   }

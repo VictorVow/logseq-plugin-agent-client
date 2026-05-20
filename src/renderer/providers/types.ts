@@ -12,9 +12,32 @@ export interface ChatRequest {
   signal?: AbortSignal
 }
 
+export type ToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
+
+export interface ToolCallContent {
+  type: string
+  text?: string
+  terminalId?: string
+}
+
+export interface ToolCall {
+  id: string
+  name: string
+  kind?: string
+  status: ToolCallStatus
+  rawInput?: unknown
+  rawOutput?: unknown
+  content: ToolCallContent[]
+  terminal?: string
+  terminalId?: string
+  /** Monotonic counter assigned on creation so we can interleave with text. */
+  seq: number
+}
+
 export type StreamEvent =
   | { type: 'text-delta'; delta: string }
-  | { type: 'tool-call'; id: string; name: string }
+  | { type: 'tool-call'; toolCall: ToolCall }
+  | { type: 'tool-call-update'; id: string; patch: Partial<ToolCall> }
   | { type: 'terminal-output'; id: string; chunk: string }
   | { type: 'thought'; delta: string }
   | { type: 'done'; usage?: { input?: number; output?: number } }

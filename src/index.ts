@@ -1,14 +1,14 @@
 import '@logseq/libs'
 
 import { registerCommands } from './commands'
-import { applyWidth, setupPaneMessageBridge } from './pane'
-import { readSettings, settingsSchema } from './settings'
+import { applyLayout, applyWidth, setupPaneMessageBridge } from './pane'
+import { settingsSchema } from './settings'
 
 const main = async () => {
   logseq.useSettingsSchema(settingsSchema)
 
-  // Pre-apply width so the iframe has its target size before it's shown.
-  applyWidth(readSettings().paneWidth)
+  // Pre-apply layout so the iframe has its target size before it's shown.
+  applyLayout()
 
   registerCommands()
   setupPaneMessageBridge()
@@ -19,6 +19,12 @@ const main = async () => {
       typeof next.paneWidth === 'number'
     ) {
       applyWidth(next.paneWidth)
+    }
+    if (next.floatingMode !== prev.floatingMode) {
+      applyLayout()
+    }
+    if (next.floatingBounds !== prev.floatingBounds) {
+      applyLayout()
     }
   })
 
